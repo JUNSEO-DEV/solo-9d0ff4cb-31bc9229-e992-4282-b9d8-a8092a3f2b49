@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY run.py .
+COPY sample_data ./sample_data
 
 ENV OOM_DB=/data/oom.db
 EXPOSE 8000

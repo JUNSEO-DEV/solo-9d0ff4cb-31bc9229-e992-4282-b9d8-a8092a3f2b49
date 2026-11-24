@@ -137,9 +137,22 @@ def edit_run(run_no):
 
 @bp.route("/events")
 def events():
-    rows = get_db().execute(
+    db = get_db()
+    rows = db.execute(
         "SELECT * FROM events ORDER BY event_no").fetchall()
-    return render_template("events.html", events=rows)
+    eligible = {
+        r["event_no"] for r in db.execute(
+            """SELECT e.event_no FROM events e
+               JOIN confirmations c ON c.event_no = e.event_no
+                                        AND c.state = 'active'
+               WHERE e.scope = 'memcg'""").fetchall()
+    }
+    with_drill = {
+        r["event_no"] for r in db.execute(
+            "SELECT event_no FROM drill_snapshots").fetchall()
+    }
+    return render_template("events.html", events=rows,
+                           drill_eligible=eligible, drill_started=with_drill)
 
 
 @bp.route("/events/<int:event_no>/edit", methods=["GET", "POST"])

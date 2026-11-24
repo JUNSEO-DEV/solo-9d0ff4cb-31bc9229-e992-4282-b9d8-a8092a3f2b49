@@ -31,7 +31,9 @@ def create_app(config=None):
         conn.close()
 
     from .views import bp
+    from .drill_views import bp as drill_bp
 
     app.register_blueprint(bp)
+    app.register_blueprint(drill_bp)
     app.teardown_appcontext(close_db)
     return app

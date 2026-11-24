@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% block title %}重启演练 · 事件 {{ event_no }}{% endblock %}
+{% block content %}
+<h2>重启演练 — 事件 {{ event_no }}
+  <span class="muted">触发组 <code>{{ ev.cgroup }}</code>，被杀 PID {{ ev.pid }}，
+  已确认运行号 {{ conf.run_no }}（{{ conf.scope }}）</span>
+</h2>
+
+<div class="box">
+  <h3 style="margin-top:0">1. 内存快照</h3>
+  <p class="muted">
+    行格式（<code>#</code> 注释、空行忽略；区间均为左闭右开 <code>[start,end)</code>，页数为非负整数）：<br>
+    <code>cgroup,组名,页数上限,其他占用页</code>　·
+    <code>pid,PID,当前所在组</code>　·
+    <code>segment,段ID</code><br>
+    <code>charge,段ID,start,end,计费组</code>（同段计费区间互不重叠）　·
+    <code>map,PID,段ID,start,end</code>（映射可重叠，须落在已计费页内）
+  </p>
+  <form method="post" action="{{ url_for('drill.save_snapshot', event_no=event_no) }}">
+    <textarea name="snapshot" rows="14" style="width:100%;font-family:monospace;font-size:13px"
+      placeholder="cgroup,/a,10000,2000">{{ snapshot_text }}</textarea>
+    <div style="margin-top:8px">
+      <button type="submit">保存快照并重置演练</button>
+      <a href="{{ url_for('drill.drill_page', event_no=event_no, sample=1) }}">载入样例到文本框</a>
+      {% if snap_updated %}<span class="muted">已保存快照更新于 {{ snap_updated }}</span>{% endif %}
+    </div>
+  </form>
+</div>
+
+{% if view and snap %}
+<div class="box">
+  <h3 style="margin-top:0">2. 各组余量</h3>
+  <table>
+    <tr><th>cgroup</th><th>页数上限</th><th>其他占用</th><th>共享页仍计费</th>
+        <th>重启私有页</th><th>已用合计</th><th>余量</th></tr>
+    {% for name, g in view.groups.items() %}
+    <tr>
+      <td><code>{{ name }}</code></td>
+      <td>{{ g.limit }}</td>
+      <td>{{ g.other }}</td>
+      <td>{{ g.shared_used }}</td>
+      <td>{{ g.private_used }}</td>
+      <td>{{ g.used }}</td>
+      <td>
+        <b style="color:{% if g.free >= 0 %}#0a7d28{% else %}#c0392b{% endif %}">{{ g.free }}</b>
+        {% if g.free < 0 %}<span class="tag tag-warn">已超限</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="muted">已用 = 其他占用 + 仍被存活 PID 映射的已计费共享页 + 重启成功新计的私有页；
+  余量 = 上限 − 已用，可为负。</p>
+</div>
+
+<div class="box">
+  <h3 style="margin-top:0">3. 共享段：计费区间与持有者</h3>
+  {% for seg_id in snap.segments %}
+  <p><b>段 <code>{{ seg_id }}</code></b></p>
+  <table>
+    <tr><th>计费区间 [start,end)</th><th>页数</th><th>计费组</th><th>仍持有该区间的存活 PID</th></tr>
+    {% for l, r, group in snap.charges[seg_id] %}
+    {% set hs = holders[seg_id][(l, r)] %}
+    <tr>
+      <td><code>[{{ l }}, {{ r }})</code></td>
+      <td>{{ r - l }}</td>
+      <td><code>{{ group }}</code></td>
+      <td>
+        {% if hs %}
+          {{ hs | join("、") }}
+        {% else %}
+          <span class="muted">无（已失去全部映射，归还 {{ group }}）</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endfor %}
+</div>
+
+<div class="box">
+  <h3 style="margin-top:0">4. 进程：退出与重启</h3>
+  <table>
+    <tr><th>PID</th><th>当前/退出前所在组</th><th>状态</th><th>共享映射（段 [start,end)）</th>
+        <th>重启私有页</th><th>操作</th></tr>
+    {% for pid, p in view.pids.items() %}
+    <tr>
+      <td>{{ pid }}</td>
+      <td><code>{{ p.cgroup }}</code></td>
+      <td>
+        {% if p.alive %}<span class="tag tag-ok">存活</span>
+        {% else %}<span class="tag tag-rev">已退出</span>{% endif %}
+      </td>
+      <td style="font-size:12px">
+        {% if p.alive %}
+          {% for seg_id, ivs in p.mapped.items() %}
+            {% for l, r in ivs %}<code>{{ seg_id }}:[{{ l }},{{ r }})</code> {% endfor %}
+          {% else %}<span class="muted">无共享映射（重启进程仅计私有页）</span>{% endfor %}
+        {% else %}<span class="muted">—</span>{% endif %}
+      </td>
+      <td>{{ p.private_pages }}</td>
+      <td style="white-space:nowrap">
+        {% if p.alive %}
+          <form class="inline" method="post"
+                action="{{ url_for('drill.exit_pid', event_no=event_no) }}">
+            <input type="hidden" name="pid" value="{{ pid }}">
+            <button type="submit">模拟退出</button>
+          </form>
+        {% else %}
+          <form class="inline" method="post"
+                action="{{ url_for('drill.restart_pid', event_no=event_no) }}">
+            <input type="hidden" name="pid" value="{{ pid }}">
+            在 <code>{{ p.cgroup }}</code> 重启，需私有页
+            <input name="private_pages" type="number" min="0" value="0"
+                   style="width:90px" required>
+            <button type="submit">尝试重启</button>
+          </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="muted">
+    退出：仅当某已计费页失去最后一处存活映射时才归还其计费组；仍被其他 PID 映射的页不归还。<br>
+    重启：只在退出前所在组尝试，仅新计私有页；余量不足则保持退出状态，可改小页数重试。
+    重启出的进程不重建共享映射，再次退出只归还私有页。
+  </p>
+  <form class="inline" method="post" action="{{ url_for('drill.reset', event_no=event_no) }}">
+    <button type="submit">重置为初始快照</button>
+  </form>
+</div>
+
+<div class="box">
+  <h3 style="margin-top:0">5. 操作日志</h3>
+  {% if logs %}
+  <table>
+    <tr><th>#</th><th>时间 (UTC)</th><th>动作</th><th>明细</th></tr>
+    {% for log in logs %}
+    <tr>
+      <td>{{ loop.index }}</td><td>{{ log.created_at }}</td><td>{{ log.action }}</td>
+      <td>{{ log.detail }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">暂无操作。</p>{% endif %}
+</div>
+{% else %}
+<div class="box"><p class="muted">请先在上方填入或载入样例快照并保存，再开始演练。</p></div>
+{% endif %}
+{% endblock %}
